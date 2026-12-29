@@ -1,0 +1,25 @@
+/* Granite & Glide page shell: the rink fills the window, letterboxed. */
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; height: 100%;
+  background: radial-gradient(1200px 700px at 50% 38%, #14335c 0%, #081426 62%, #040b18 100%);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  overflow: hidden;
+}
+#stage {
+  height: 100%;
+  display: flex; align-items: center; justify-content: center;
+  padding: 12px;
+}
+#rink {
+  width: min(100%, calc((100vh - 24px) * 1.6));
+  height: auto;
+  border-radius: 16px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(147, 197, 253, 0.25);
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#fallback {
+  position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden;
+}
