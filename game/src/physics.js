@@ -25,7 +25,7 @@ export function anyMoving(stones) { return stones.some((s) => s.moving && !s.dea
 // Returns collision events [{a, b, strength}] for sound and sparks.
 export function stepStones(stones, dt, sweeping = false) {
   const events = [];
-  const sub = Math.max(1, Math.ceil(dt / (1 / 240)));
+  const sub = Math.max(1, Math.ceil(dt / (1 / 120)));
   const h = dt / sub;
   for (let i = 0; i < sub; i++) {
     for (const s of stones) {
@@ -45,18 +45,52 @@ export function stepStones(stones, dt, sweeping = false) {
       s.angle += s.spin * h * 2.4;
       s.spin *= Math.pow(0.55, h); // rotation bleeds off slowly
     }
-    // Collisions: equal masses, exchange the normal component of velocity.
+    resolveCollisions(stones, events);
+  }
+  return events;
+}
+
+// Stone-on-stone contact, equal masses. Positional correction is iterated
+// over every contact pair (capped), because pushing one pair apart in a
+// pile can squeeze another pair back together; the impulse itself is
+// applied once, the first pass a pair is found closing.
+function resolveCollisions(stones, events) {
+  const min = SHEET.stoneR * 2;
+  for (let pass = 0; pass < 10; pass++) {
+    let worstOverlap = 0;
     for (let a = 0; a < stones.length; a++) {
       for (let b = a + 1; b < stones.length; b++) {
         const A = stones[a], B = stones[b];
         if (A.dead || B.dead) continue;
         const dx = B.x - A.x, dy = B.y - A.y;
-        const d2 = dx * dx + dy * dy, min = SHEET.stoneR * 2;
-        if (d2 >= min * min || d2 === 0) continue;
-        const d = Math.sqrt(d2), nx = dx / d, ny = dy / d;
+        if (dx > min || dx < -min || dy > min || dy < -min) continue; // broadphase
+        let d = Math.hypot(dx, dy);
+        if (d >= min) continue;
+        let nx, ny;
+        const rvx = B.vx - A.vx, rvy = B.vy - A.vy;
+        const rv = Math.hypot(rvx, rvy);
+        if (d < 1e-6 || (d < SHEET.stoneR && rv > 30)) {
+          // Centres coincident, or a striker has stepped past the struck
+          // stone's centre within one substep (deep overlap): the centre
+          // line would point backwards and swallow the impulse, so
+          // separate against the relative velocity — the struck stone
+          // leaves the way the striker was travelling. Both at rest and
+          // coincident, fall back to a fixed deterministic line so
+          // overlapped stones never sit inside each other forever.
+          if (rv > 1e-6) { nx = -rvx / rv; ny = -rvy / rv; }
+          else {
+            const ang = (a + 1) * 2.399963 + b * 1.700001; // golden-angle spread
+            nx = Math.cos(ang); ny = Math.sin(ang);
+          }
+          if (d < 1e-6) d = 0;
+        } else {
+          nx = dx / d; ny = dy / d;
+        }
         const overlap = (min - d) / 2;
+        worstOverlap = Math.max(worstOverlap, min - d);
         A.x -= nx * overlap; A.y -= ny * overlap;
         B.x += nx * overlap; B.y += ny * overlap;
+        if (pass > 0) continue; // later passes only settle positions
         const rel = (B.vx - A.vx) * nx + (B.vy - A.vy) * ny;
         if (rel < 0) {
           const j = (-(1 + TUNING.restitution) * rel) / 2;
@@ -67,11 +101,13 @@ export function stepStones(stones, dt, sweeping = false) {
           // A glancing hit hands some rotation across.
           const t = A.spin; A.spin = B.spin * 0.6; B.spin = t * 0.6;
           events.push({ a: A, b: B, strength: Math.min(1, Math.abs(rel) / 220) });
+        } else if (A.moving || B.moving) {
+          A.touched = B.touched = true;
         }
       }
     }
+    if (worstOverlap < 0.01) break;
   }
-  return events;
 }
 
 // Retire stones that leave play: over the back line, off either sideline.
@@ -88,9 +124,45 @@ export function retireOutOfPlay(stones) {
   return retired;
 }
 
+// A guard: in front of the house, between hog line and house, not in it.
+export function isGuardStone(s) {
+  return !s.dead && s.y < SHEET.hogLineY && s.y > SHEET.houseY
+    && Math.hypot(s.x - SHEET.centerX, s.y - SHEET.houseY) > SHEET.houseR + SHEET.stoneR;
+}
+
+// Free-guard rule, whole-sheet version: if an opponent guard that stood
+// before the delivery has been removed from play, every stone the shot
+// displaced goes back to its pre-shot place (same stone objects, so ids
+// and identity survive) and the delivered stone comes off. Returns true
+// when a violation was undone.
+export function restoreFreeGuardViolation(stones, snapshot, delivered) {
+  if (!snapshot || !delivered) return false;
+  const removedGuard = snapshot.some((before) => {
+    if (before.team === delivered.team || !isGuardStone(before)) return false;
+    const now = stones.find((s) => s.id === before.id);
+    return !now || now.dead;
+  });
+  if (!removedGuard) return false;
+  for (const before of snapshot) {
+    const now = stones.find((s) => s.id === before.id);
+    if (!now) { stones.push({ ...before, trail: [] }); continue; }
+    now.x = before.x; now.y = before.y;
+    now.vx = 0; now.vy = 0;
+    now.spin = before.spin; now.angle = before.angle;
+    now.moving = false; now.dead = before.dead;
+    now.delivered = before.delivered; now.touched = before.touched;
+    now.trail = [];
+  }
+  delivered.dead = true; delivered.moving = false;
+  delivered.vx = 0; delivered.vy = 0;
+  return true;
+}
+
 // Run a candidate delivery to rest on a clone. The AI's whole brain is
-// "try it on the practice sheet first".
-export function simulateShot(stones, team, angle, power, spin) {
+// "try it on the practice sheet first". The returned sheet carries
+// `finished`: false when the step cap stopped it with stones still
+// moving, so a caller never grades a mid-slide sheet as a resting one.
+export function simulateShot(stones, team, angle, power, spin, options = {}) {
   const sim = cloneStones(stones.filter((s) => !s.dead));
   const stone = makeStone(team, SHEET.centerX, SHEET.hackY);
   stone.vx = Math.sin(angle) * power;
@@ -99,14 +171,17 @@ export function simulateShot(stones, team, angle, power, spin) {
   stone.moving = true;
   stone.delivered = true;
   sim.push(stone);
+  const maxSteps = options.maxSteps ?? 2400;
   let guard = 0;
-  while (anyMoving(sim) && guard++ < 2400) {
+  while (anyMoving(sim) && guard++ < maxSteps) {
     stepStones(sim, 1 / 120, false);
     retireOutOfPlay(sim);
   }
+  sim.finished = !anyMoving(sim);
+  sim.steps = guard;
   // Hog-line rule: a delivered stone that stops short without touching
   // another stone never entered play.
-  if (!stone.dead && !stone.touched && stone.y > SHEET.hogLineY) stone.dead = true;
+  if (sim.finished && !stone.dead && !stone.touched && stone.y > SHEET.hogLineY) stone.dead = true;
   return sim;
 }
 

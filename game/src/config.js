@@ -36,8 +36,23 @@ export const TUNING = {
   freeGuardStones: 4,   // opening stones protected by the free-guard rule
 };
 
+// Difficulty is search quality as much as execution: a club skip reads
+// fewer targets and refines fewer lines, a champion searches wider and
+// longer before the same physics grades the resting sheet.
 export const DIFFICULTIES = [
-  { id: 'club', name: 'Club', aimError: 0.011, weightError: 9, blurb: 'A friendly club skip' },
-  { id: 'pro', name: 'Pro', aimError: 0.005, weightError: 4.5, blurb: 'Reads the ice, punishes misses' },
-  { id: 'champion', name: 'Champion', aimError: 0.0022, weightError: 2, blurb: 'Nearly flawless weight' },
+  {
+    id: 'club', name: 'Club', aimError: 0.011, weightError: 9,
+    search: { targets: 2, refineTop: 4, budgetMs: 70 },
+    blurb: 'A friendly club skip',
+  },
+  {
+    id: 'pro', name: 'Pro', aimError: 0.005, weightError: 4.5,
+    search: { targets: 3, refineTop: 8, budgetMs: 140 },
+    blurb: 'Reads the ice, punishes misses',
+  },
+  {
+    id: 'champion', name: 'Champion', aimError: 0.0022, weightError: 2,
+    search: { targets: 5, refineTop: 14, budgetMs: 240 },
+    blurb: 'Nearly flawless weight',
+  },
 ];

@@ -3,7 +3,7 @@
 // You throw Amber with mouse aim + held charge for weight, A/D for curl,
 // and you sweep your own stones home by holding mouse or SPACE.
 import { VIEW, SHEET, TEAMS, TUNING, DIFFICULTIES } from './config.js';
-import { makeStone, stepStones, retireOutOfPlay, anyMoving, scoreEnd, speedOf, cloneStones } from './physics.js';
+import { makeStone, stepStones, retireOutOfPlay, anyMoving, scoreEnd, speedOf, cloneStones, restoreFreeGuardViolation } from './physics.js';
 import { chooseShot } from './ai.js';
 import { RinkAudio } from './audio.js';
 import { render } from './render.js';
@@ -94,15 +94,14 @@ function aiThrow() {
   const context = {
     hasHammer: G.hammer === 1,
     stonesThrown: G.thrown[0] + G.thrown[1],
+    stonesLeft: TUNING.stonesPerEnd - G.thrown[1],
+    endsLeft: Math.max(1, G.endsTotal - G.end + 1),
+    scoreDiff: G.total[1] - G.total[0],
   };
   const shot = chooseShot(G.stones, 1, context, G.difficulty);
+  G.lastAiDecision = shot.decision;
   G.curlDir = shot.spin; G.power = shot.power; G.aimAngle = shot.angle;
   deliver(1, shot.angle, shot.power, shot.spin, shot.label);
-}
-
-function isGuard(s) {
-  return !s.dead && s.y < SHEET.hogLineY && s.y > SHEET.houseY
-    && Math.hypot(s.x - SHEET.centerX, s.y - SHEET.houseY) > SHEET.houseR + SHEET.stoneR;
 }
 
 // When everything stops: hog-line rule, free-guard rule, then next throw,
@@ -114,19 +113,12 @@ function settleShot() {
     say('Hogged! The stone never crossed the hog line, so it comes off.');
   }
   // Free-guard rule: among the first four stones, an opponent guard may
-  // not be removed — it is replaced and the shooter comes off instead.
+  // not be removed. A violation restores the whole pre-shot sheet — every
+  // displaced stone back where it stood — and the shooter comes off.
   const thrownBefore = G.thrown[0] + G.thrown[1] - 1;
-  if (G.snapshot && thrownBefore < TUNING.freeGuardStones && stone && !stone.dead) {
-    for (const before of G.snapshot) {
-      if (before.team === stone.team || !isGuard(before)) continue;
-      const now = G.stones.find((s) => s.id === before.id);
-      if (now && now.dead) {
-        now.dead = false; now.x = before.x; now.y = before.y; now.vx = 0; now.vy = 0;
-        stone.dead = true;
-        say('Free-guard rule! That guard is replaced and the shooter comes off.');
-        break;
-      }
-    }
+  if (thrownBefore < TUNING.freeGuardStones
+    && restoreFreeGuardViolation(G.stones, G.snapshot, stone)) {
+    say('Free-guard rule! Every displaced stone is replaced and the shooter comes off.');
   }
   G.deliveredStone = null;
   G.sweep = { active: false, effort: 0 };
